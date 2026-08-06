@@ -535,7 +535,7 @@ A: 这是设计意图——双向溯源表显示拼接后的ID用于展示，其
         req_data_cache = {}
         if self.req_wb:
             req_ws = self.req_wb[self.req_sheet.get()] if self.req_sheet.get() and self.req_sheet.get() != "默认" else self.req_wb.active
-            for idx, row in enumerate(req_ws.iter_rows(min_row=2, values_only=True), start=2):
+            for idx, row in enumerate(req_ws.iter_rows(min_row=1, values_only=True), start=1):
                 # 用需求ID作为key，而不是行号
                 if len(row) > req_id_idx:
                     req_id_val = str(row[req_id_idx]).strip() if row[req_id_idx] else ''
@@ -544,7 +544,7 @@ A: 这是设计意图——双向溯源表显示拼接后的ID用于展示，其
                 # 同时保留行号索引作为fallback
                 req_data_cache[f"__row_{idx}"] = row
 
-        for idx, row in enumerate(case_ws.iter_rows(min_row=2, max_col=max_col, values_only=True), start=2):
+        for idx, row in enumerate(case_ws.iter_rows(min_row=1, max_col=max_col, values_only=True), start=1):
             if len(row) <= max(case_id_idx, case_req_idx):
                 continue
 
@@ -601,7 +601,7 @@ A: 这是设计意图——双向溯源表显示拼接后的ID用于展示，其
         all_req_ids_raw = set()
         if self.req_wb:
             req_ws = self.req_wb[self.req_sheet.get()] if self.req_sheet.get() and self.req_sheet.get() != "默认" else self.req_wb.active
-            for row in req_ws.iter_rows(min_row=2, max_col=req_id_idx+1, values_only=True):
+            for row in req_ws.iter_rows(min_row=1, max_col=req_id_idx+1, values_only=True):
                 if len(row) <= req_id_idx:
                     continue
                 req_id = str(row[req_id_idx]).strip() if row[req_id_idx] else ''
@@ -883,7 +883,7 @@ A: 这是设计意图——双向溯源表显示拼接后的ID用于展示，其
         case_ws = self.case_wb[self.case_sheet.get()] if self.case_sheet.get() and self.case_sheet.get() != "默认" else self.case_wb.active
         max_col = max(self.col_to_index(self.case_id_col.get()),
                      self.col_to_index(self.case_req_col.get())) + 1
-        for idx, row in enumerate(case_ws.iter_rows(min_row=2, max_col=max_col, values_only=True), start=2):
+        for idx, row in enumerate(case_ws.iter_rows(min_row=1, max_col=max_col, values_only=True), start=1):
             case_col = self.col_to_index(self.case_id_col.get())
             req_col = self.col_to_index(self.case_req_col.get())
 
