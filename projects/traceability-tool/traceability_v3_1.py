@@ -1,1119 +1,740 @@
-# -*- coding: utf-8 -*-
-"""
-测试用例与需求溯源工具 v3.1 - 优化UI布局
-"""
-
+"""测试用例与需求溯源工具 v3.1（可维护源码版）。"""
 import re
 import sys
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+import traceback
+from copy import copy
+from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+from xls_compat import load_workbook_compat
+
+COLUMNS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+SOURCES = ("固定文本", "用例文档列", "需求文档列")
+
+
+def split_requirement_ids(text):
+    """拆分需求 ID，支持逗号、分号、顿号、斜杠、空白及换行。"""
+    if text is None:
+        return []
+    normalized = re.sub(r"[，；。、/\s\n]+", ",", str(text))
+    return [part.strip() for part in re.split(r"[,;/]+", normalized) if part.strip()]
+
+
+def col_to_index(col):
+    return ord(col) - ord("A")
+
+
+def text_value(value):
+    return str(value).strip() if value else ""
 
 
 class TraceabilityTool:
     def __init__(self, root):
         self.root = root
-        self.root.title("测试用例与需求溯源工具 v3.1-fix9")
-        self.root.geometry("900x650")
-        self.root.minsize(850, 600)
-
+        self.root.title("测试用例与需求溯源工具 v3.1")
+        self.root.geometry("900x700")
+        self.root.minsize(850, 650)
         self.case_file_path = None
         self.req_file_path = None
         self.case_wb = None
         self.req_wb = None
-
-        # 配置样式
+        self.concat_widgets = {}
         self.setup_styles()
         self.create_ui()
 
     def setup_styles(self):
-        """配置ttk样式"""
         style = ttk.Style()
-        style.configure('Title.TLabel', font=('Microsoft YaHei', 11, 'bold'), foreground='#2c3e50')
-        style.configure('Group.TLabelframe', font=('Microsoft YaHei', 10, 'bold'))
-        style.configure('Group.TLabelframe.Label', font=('Microsoft YaHei', 10, 'bold'), foreground='#34495e')
-        style.configure('Hint.TLabel', font=('Microsoft YaHei', 9), foreground='#7f8c8d')
+        style.configure("Title.TLabel", font=("Microsoft YaHei", 11, "bold"), foreground="#2c3e50")
+        style.configure("Group.TLabelframe", font=("Microsoft YaHei", 10, "bold"))
+        style.configure("Group.TLabelframe.Label", font=("Microsoft YaHei", 10, "bold"), foreground="#34495e")
+        style.configure("Hint.TLabel", font=("Microsoft YaHei", 9), foreground="#7f8c8d")
 
     def create_ui(self):
-        # 主容器 - 使用Canvas支持滚动
-        main_container = ttk.Frame(self.root, padding="15")
-        main_container.pack(fill=tk.BOTH, expand=True)
+        container = ttk.Frame(self.root, padding="12")
+        container.pack(fill=tk.BOTH, expand=True)
+        title = ttk.Frame(container)
+        title.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(title, text="📊 测试用例与需求溯源工具", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(title, text="v3.1", style="Hint.TLabel").pack(side=tk.LEFT, padx=(10, 0))
 
-        # ===== 标题 =====
-        title_frame = ttk.Frame(main_container)
-        title_frame.pack(fill=tk.X, pady=(0, 15))
-        ttk.Label(title_frame, text="📊 测试用例与需求溯源工具", style='Title.TLabel').pack(side=tk.LEFT)
-        ttk.Label(title_frame, text="v3.1-fix9", style='Hint.TLabel').pack(side=tk.LEFT, padx=(10, 0))
-
-        # ===== 用例文档配置（顶部通栏）=====
-        case_doc_frame = ttk.LabelFrame(main_container, text="📄 用例文档配置", style='Group.TLabelframe', padding="10")
-        case_doc_frame.pack(fill=tk.X, pady=(0, 10))
-
-        # 文件选择行
-        file_row = ttk.Frame(case_doc_frame)
-        file_row.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(file_row, text="文件路径:", width=10).pack(side=tk.LEFT)
+        case_frame = ttk.LabelFrame(container, text="📄 用例文档配置", style="Group.TLabelframe", padding="8")
+        case_frame.pack(fill=tk.X, pady=(0, 6))
+        row = ttk.Frame(case_frame)
+        row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(row, text="文件路径:", width=10).pack(side=tk.LEFT)
         self.case_file_var = tk.StringVar()
-        ttk.Entry(file_row, textvariable=self.case_file_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-        ttk.Button(file_row, text="📂 浏览", command=self.select_case_file, width=8).pack(side=tk.LEFT)
-
-        # 列选择行
-        col_row = ttk.Frame(case_doc_frame)
-        col_row.pack(fill=tk.X)
-
-        ttk.Label(col_row, text="Sheet页:", width=8).pack(side=tk.LEFT)
-        self.case_sheet = ttk.Combobox(col_row, values=[], width=12, state="readonly")
-        self.case_sheet.pack(side=tk.LEFT, padx=(0, 20))
+        ttk.Entry(row, textvariable=self.case_file_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(row, text="📂 浏览", command=self.select_case_file, width=10).pack(side=tk.LEFT)
+        row = ttk.Frame(case_frame)
+        row.pack(fill=tk.X)
+        ttk.Label(row, text="Sheet页:", width=10).pack(side=tk.LEFT)
+        self.case_sheet = ttk.Combobox(row, values=["默认"], width=12, state="readonly")
         self.case_sheet.set("默认")
-
-        ttk.Label(col_row, text="用例ID列:", width=10).pack(side=tk.LEFT)
-        self.case_id_col = ttk.Combobox(col_row, values=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), width=8, state="readonly")
-        self.case_id_col.pack(side=tk.LEFT, padx=(0, 20))
+        self.case_sheet.pack(side=tk.LEFT, padx=(0, 20))
+        ttk.Label(row, text="用例ID列:").pack(side=tk.LEFT)
+        self.case_id_col = ttk.Combobox(row, values=list(COLUMNS), width=5, state="readonly")
         self.case_id_col.set("A")
+        self.case_id_col.pack(side=tk.LEFT, padx=(5, 20))
+        ttk.Label(row, text="系需ID列:").pack(side=tk.LEFT)
+        self.case_system_req_col = ttk.Combobox(row, values=[""] + list(COLUMNS), width=4, state="readonly")
+        self.case_system_req_col.set("")
+        self.case_system_req_col.pack(side=tk.LEFT, padx=(5, 12))
+        ttk.Label(row, text="软需ID列:").pack(side=tk.LEFT)
+        self.case_software_req_col = ttk.Combobox(row, values=[""] + list(COLUMNS), width=4, state="readonly")
+        self.case_software_req_col.set("")
+        self.case_software_req_col.pack(side=tk.LEFT, padx=(5, 0))
 
-        ttk.Label(col_row, text="需求ID列:", width=10).pack(side=tk.LEFT)
-        self.case_req_col = ttk.Combobox(col_row, values=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), width=8, state="readonly")
-        self.case_req_col.pack(side=tk.LEFT)
-        self.case_req_col.set("B")
+        filter_frame = ttk.LabelFrame(container, text="🔍 溯源过滤配置", style="Group.TLabelframe", padding="8")
+        filter_frame.pack(fill=tk.X, pady=(0, 6))
+        row = ttk.Frame(filter_frame)
+        row.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(row, text="用例ID过滤:", width=10).pack(side=tk.LEFT)
+        self.case_filter_prefix = ttk.Entry(row, width=30)
+        self.case_filter_prefix.pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row, text="(只显示此前缀开头的用例ID)", style="Hint.TLabel").pack(side=tk.LEFT)
+        row = ttk.Frame(filter_frame)
+        row.pack(fill=tk.X)
+        ttk.Label(row, text="需求ID过滤:", width=10).pack(side=tk.LEFT)
+        self.req_filter_prefix = ttk.Entry(row, width=30)
+        self.req_filter_prefix.pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row, text="(只显示此前缀开头的需求ID)", style="Hint.TLabel").pack(side=tk.LEFT)
 
-        # ===== 溯源过滤配置 =====
-        filter_frame = ttk.LabelFrame(main_container, text="🔍 溯源过滤配置", style='Group.TLabelframe', padding="10")
-        filter_frame.pack(fill=tk.X, pady=(0, 10))
+        middle = ttk.Frame(container)
+        middle.pack(fill=tk.X, expand=False, pady=(0, 6))
+        middle.columnconfigure(0, weight=1)
+        middle.columnconfigure(1, weight=1)
+        left = ttk.LabelFrame(middle, text="🔗 用例ID拼接配置", style="Group.TLabelframe", padding="10")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
+        right = ttk.LabelFrame(middle, text="🔗 需求ID拼接配置", style="Group.TLabelframe", padding="10")
+        right.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
+        self.create_concat_config(left, "case")
+        self.create_concat_config(right, "req")
 
-        filter_row = ttk.Frame(filter_frame)
-        filter_row.pack(fill=tk.X)
+        template_frame = ttk.LabelFrame(container, text="📤 导出模版选择", style="Group.TLabelframe", padding="8")
+        template_frame.pack(fill=tk.X, pady=(0, 6))
+        template_row = ttk.Frame(template_frame)
+        template_row.pack(fill=tk.X)
+        self.export_template_var = tk.StringVar(value="tool")
+        for text, value in (("工具模版", "tool"), ("系需模版", "system"),
+                            ("软需模版", "software"), ("系需+软需模版", "system_software")):
+            ttk.Radiobutton(template_row, text=text, value=value,
+                            variable=self.export_template_var).pack(side=tk.LEFT, padx=(0, 30))
 
-        ttk.Label(filter_row, text="用例ID过滤:", width=12).pack(side=tk.LEFT)
-        self.case_filter_prefix = ttk.Entry(filter_row, width=15)
-        self.case_filter_prefix.pack(side=tk.LEFT, padx=(0, 20))
-        ttk.Label(filter_row, text="(只显示此前缀开头的用例ID)", style='Hint.TLabel').pack(side=tk.LEFT)
-
-        filter_row2 = ttk.Frame(filter_frame)
-        filter_row2.pack(fill=tk.X, pady=(5, 0))
-
-        ttk.Label(filter_row2, text="需求ID过滤:", width=12).pack(side=tk.LEFT)
-        self.req_filter_prefix = ttk.Entry(filter_row2, width=15)
-        self.req_filter_prefix.pack(side=tk.LEFT, padx=(0, 20))
-        ttk.Label(filter_row2, text="(只显示此前缀开头的需求ID)", style='Hint.TLabel').pack(side=tk.LEFT)
-
-        # 存储控件引用（必须在create_concat_config之前初始化）
-        self.concat_widgets = {}
-
-        # ===== 中间左右分栏 =====
-        middle_frame = ttk.Frame(main_container)
-        middle_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-        middle_frame.columnconfigure(0, weight=1)
-        middle_frame.columnconfigure(1, weight=1)
-
-        # 左侧：用例ID拼接
-        left_frame = ttk.LabelFrame(middle_frame, text="🔗 用例ID拼接配置", style='Group.TLabelframe', padding="10")
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
-
-        self.create_concat_config(left_frame, "case")
-
-        # 右侧：需求ID拼接
-        right_frame = ttk.LabelFrame(middle_frame, text="🔗 需求ID拼接配置", style='Group.TLabelframe', padding="10")
-        right_frame.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
-
-        self.create_concat_config(right_frame, "req")
-
-        # ===== 需求文档配置（底部）=====
-        req_doc_frame = ttk.LabelFrame(main_container, text="📄 需求文档配置（可选）", style='Group.TLabelframe', padding="10")
-        req_doc_frame.pack(fill=tk.X, pady=(0, 15))
-
-        req_row = ttk.Frame(req_doc_frame)
-        req_row.pack(fill=tk.X)
-        ttk.Label(req_row, text="文件路径:", width=10).pack(side=tk.LEFT)
+        req_frame = ttk.LabelFrame(container, text="📄 需求文档配置（可选）", style="Group.TLabelframe", padding="8")
+        req_frame.pack(fill=tk.X, pady=(0, 6))
+        row = ttk.Frame(req_frame)
+        row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(row, text="文件路径:", width=10).pack(side=tk.LEFT)
         self.req_file_var = tk.StringVar()
-        ttk.Entry(req_row, textvariable=self.req_file_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-        ttk.Button(req_row, text="📂 浏览", command=self.select_req_file, width=8).pack(side=tk.LEFT)
-
-        ttk.Label(req_row, text="Sheet页:", width=8).pack(side=tk.LEFT, padx=(20, 0))
-        self.req_sheet = ttk.Combobox(req_row, values=[], width=12, state="readonly")
-        self.req_sheet.pack(side=tk.LEFT, padx=(0, 20))
+        ttk.Entry(row, textvariable=self.req_file_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(row, text="📂 浏览", command=self.select_req_file, width=10).pack(side=tk.LEFT)
+        row = ttk.Frame(req_frame)
+        row.pack(fill=tk.X)
+        ttk.Label(row, text="Sheet页:", width=10).pack(side=tk.LEFT)
+        self.req_sheet = ttk.Combobox(row, values=["默认"], width=12, state="readonly")
         self.req_sheet.set("默认")
-
-        ttk.Label(req_row, text="需求ID列:", width=10).pack(side=tk.LEFT, padx=(0, 0))
-        self.req_id_col = ttk.Combobox(req_row, values=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), width=8, state="readonly")
-        self.req_id_col.pack(side=tk.LEFT)
+        self.req_sheet.pack(side=tk.LEFT, padx=(0, 20))
+        ttk.Label(row, text="需求ID列:").pack(side=tk.LEFT)
+        self.req_id_col = ttk.Combobox(row, values=list(COLUMNS), width=5, state="readonly")
         self.req_id_col.set("A")
+        self.req_id_col.pack(side=tk.LEFT, padx=(5, 0))
 
-        # ===== 底部按钮 =====
-        btn_frame = ttk.Frame(main_container)
-        btn_frame.pack(fill=tk.X)
-
-        # 左侧：使用说明
-        ttk.Button(btn_frame, text="📖 使用说明", command=self.open_manual, width=15).pack(side=tk.LEFT)
-
-        # 右侧：退出 + 开始分析
-        ttk.Button(btn_frame, text="❌ 退出", command=self.root.quit, width=10).pack(side=tk.RIGHT)
-        ttk.Button(btn_frame, text="🚀 开始溯源分析", command=self.start_analysis, width=20).pack(side=tk.RIGHT, padx=5)
+        buttons = ttk.Frame(container)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="📖 使用说明", command=self.open_manual, width=12).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="❌ 退出", command=self.root.quit, width=12).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="🚀 开始溯源分析", command=self.start_analysis, width=20).pack(side=tk.RIGHT, padx=(0, 10))
 
     def create_concat_config(self, parent, prefix):
-        """创建拼接配置区域"""
-        # 前缀配置
-        prefix_frame = ttk.Frame(parent)
-        prefix_frame.pack(fill=tk.X, pady=(0, 12))
-
-        ttk.Label(prefix_frame, text="前缀来源:", width=10).pack(side=tk.LEFT)
-        source_combo = ttk.Combobox(prefix_frame, values=["固定文本", "用例文档列", "需求文档列"],
-                                     width=12, state="readonly")
-        source_combo.pack(side=tk.LEFT, padx=5)
-        source_combo.set("固定文本")
-
-        value_frame = ttk.Frame(prefix_frame)
-        value_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        value_entry = ttk.Entry(value_frame, width=15)
-        value_entry.pack(fill=tk.X, expand=True)
-
-        self.concat_widgets[f"{prefix}_prefix_source"] = source_combo
-        self.concat_widgets[f"{prefix}_prefix_value"] = value_entry
-        self.concat_widgets[f"{prefix}_prefix_frame"] = value_frame
-
-        source_combo.bind("<<ComboboxSelected>>",
-                         lambda e, p=prefix, t="prefix": self.on_source_change(p, t))
-
-        # 后缀配置
-        suffix_frame = ttk.Frame(parent)
-        suffix_frame.pack(fill=tk.X, pady=(0, 5))
-
-        ttk.Label(suffix_frame, text="后缀来源:", width=10).pack(side=tk.LEFT)
-        source_combo2 = ttk.Combobox(suffix_frame, values=["固定文本", "用例文档列", "需求文档列"],
-                                      width=12, state="readonly")
-        source_combo2.pack(side=tk.LEFT, padx=5)
-        source_combo2.set("固定文本")
-
-        value_frame2 = ttk.Frame(suffix_frame)
-        value_frame2.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        value_entry2 = ttk.Entry(value_frame2, width=15)
-        value_entry2.pack(fill=tk.X, expand=True)
-
-        self.concat_widgets[f"{prefix}_suffix_source"] = source_combo2
-        self.concat_widgets[f"{prefix}_suffix_value"] = value_entry2
-        self.concat_widgets[f"{prefix}_suffix_frame"] = value_frame2
-
-        source_combo2.bind("<<ComboboxSelected>>",
-                          lambda e, p=prefix, t="suffix": self.on_source_change(p, t))
-
-        # 预览说明
-        hint_frame = ttk.Frame(parent)
-        hint_frame.pack(fill=tk.X, pady=(15, 0))
-        ttk.Label(hint_frame, text="💡 示例: 前缀 + 原始ID + 后缀",
-                 style='Hint.TLabel', wraplength=350).pack()
+        for field, label in (("prefix", "前缀来源:"), ("suffix", "后缀来源:")):
+            frame = ttk.Frame(parent)
+            frame.pack(fill=tk.X, pady=(0, 5))
+            ttk.Label(frame, text=label, width=10).pack(side=tk.LEFT)
+            source = ttk.Combobox(frame, values=SOURCES, width=12, state="readonly")
+            source.set("固定文本")
+            source.pack(side=tk.LEFT, padx=(0, 5))
+            value_frame = ttk.Frame(frame)
+            value_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            value = ttk.Entry(value_frame, width=15)
+            value.pack(fill=tk.X, expand=True)
+            key = f"{prefix}_{field}"
+            self.concat_widgets[key + "_source"] = source
+            self.concat_widgets[key + "_value"] = value
+            self.concat_widgets[key + "_frame"] = value_frame
+            source.bind("<<ComboboxSelected>>", lambda _e, p=prefix, f=field: self.on_source_change(p, f))
+        ttk.Label(parent, text="💡 示例: 前缀 + 原始ID + 后缀", style="Hint.TLabel", wraplength=350).pack(fill=tk.X)
 
     def on_source_change(self, prefix, field_type):
-        """当来源类型改变时切换输入控件"""
         key = f"{prefix}_{field_type}"
-        source_combo = self.concat_widgets[f"{key}_source"]
-        value_frame = self.concat_widgets[f"{key}_frame"]
-
-        source_type = source_combo.get()
-
-        # 清除旧控件
-        for widget in value_frame.winfo_children():
+        source = self.concat_widgets[key + "_source"].get()
+        frame = self.concat_widgets[key + "_frame"]
+        for widget in frame.winfo_children():
             widget.destroy()
-
-        if source_type == "固定文本":
-            new_entry = ttk.Entry(value_frame, width=15)
-            new_entry.pack(fill=tk.X, expand=True)
-            self.concat_widgets[f"{key}_value"] = new_entry
+        if source == "固定文本":
+            value = ttk.Entry(frame, width=15)
         else:
-            col_combo = ttk.Combobox(value_frame, values=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
-                                     width=8, state="readonly")
-            col_combo.pack(fill=tk.X, expand=True)
-            col_combo.set("A")
-            self.concat_widgets[f"{key}_value"] = col_combo
+            value = ttk.Combobox(frame, values=list(COLUMNS), width=8, state="readonly")
+            value.set("A")
+        value.pack(fill=tk.X, expand=True)
+        self.concat_widgets[key + "_value"] = value
 
     def get_concat_value(self, prefix, field_type, case_row, req_row):
-        """获取拼接值"""
         key = f"{prefix}_{field_type}"
-        source = self.concat_widgets[f"{key}_source"].get()
-        widget = self.concat_widgets[f"{key}_value"]
-
+        source = self.concat_widgets[key + "_source"].get()
+        widget = self.concat_widgets[key + "_value"]
         if source == "固定文本":
             return widget.get().strip()
-        elif source == "用例文档列":
-            col_idx = self.col_to_index(widget.get())
-            if case_row and len(case_row) > col_idx:
-                val = case_row[col_idx]
-                return str(val).strip() if val else ""
-            return ""
-        elif source == "需求文档列":
-            if not self.req_wb:
-                return ""  # 返回空字符串而不是None，避免拼接时出现"None"
-            col_idx = self.col_to_index(widget.get())
-            if req_row and len(req_row) > col_idx:
-                val = req_row[col_idx]
-                return str(val).strip() if val else ""
-            return ""
+        if source == "用例文档列":
+            return text_value(case_row[col_to_index(widget.get())]) if case_row and len(case_row) > col_to_index(widget.get()) else ""
+        if source == "需求文档列" and self.req_wb:
+            return text_value(req_row[col_to_index(widget.get())]) if req_row and len(req_row) > col_to_index(widget.get()) else ""
         return ""
 
     def select_case_file(self):
-        file_path = filedialog.askopenfilename(
-            title="选择用例文档",
-            filetypes=[("Excel文件", "*.xlsx *.xls *.xlsm *.xltx *.xltm"), ("所有文件", "*.*")]
-        )
-        if file_path:
-            self.case_file_path = file_path
-            self.case_file_var.set(file_path)
+        path = filedialog.askopenfilename(title="选择用例文档", filetypes=self._file_types())
+        if path:
             try:
-                self.case_wb = load_workbook(file_path, read_only=True, data_only=True)
-                # 更新Sheet下拉框
-                sheet_names = list(self.case_wb.sheetnames)
-                self.case_sheet.config(values=sheet_names)
-                self.case_sheet.set(sheet_names[0] if sheet_names else "默认")
-            except Exception as e:
-                messagebox.showerror("错误", f"加载用例文档失败: {str(e)}")
+                self.case_wb = load_workbook_compat(path, read_only=True, data_only=True)
+                self.case_file_path = path
+                self.case_file_var.set(path)
+                sheets = list(self.case_wb.sheetnames)
+                self.case_sheet.config(values=sheets)
+                if sheets:
+                    self.case_sheet.set("默认")
+            except Exception as exc:
+                messagebox.showerror("错误", f"加载用例文档失败: {exc}")
 
     def select_req_file(self):
-        file_path = filedialog.askopenfilename(
-            title="选择需求文档",
-            filetypes=[("Excel文件", "*.xlsx *.xls *.xlsm *.xltx *.xltm"), ("所有文件", "*.*")]
-        )
-        if file_path:
-            self.req_file_path = file_path
-            self.req_file_var.set(file_path)
+        path = filedialog.askopenfilename(title="选择需求文档", filetypes=self._file_types())
+        if path:
             try:
-                self.req_wb = load_workbook(file_path, read_only=True, data_only=True)
-                # 更新Sheet下拉框
-                sheet_names = list(self.req_wb.sheetnames)
-                self.req_sheet.config(values=sheet_names)
-                self.req_sheet.set(sheet_names[0] if sheet_names else "默认")
-            except Exception as e:
-                messagebox.showerror("错误", f"加载需求文档失败: {str(e)}")
+                self.req_wb = load_workbook_compat(path, read_only=True, data_only=True)
+                self.req_file_path = path
+                self.req_file_var.set(path)
+                sheets = list(self.req_wb.sheetnames)
+                self.req_sheet.config(values=sheets)
+                if sheets:
+                    self.req_sheet.set("默认")
+            except Exception as exc:
+                messagebox.showerror("错误", f"加载需求文档失败: {exc}")
 
-    def download_template(self):
-        """下载用例需求溯源输入模板"""
-        try:
-            output_path = filedialog.asksaveasfilename(
-                title="保存模板文件",
-                defaultextension=".xlsx",
-                filetypes=[("Excel文件", "*.xlsx")],
-                initialfile="用例需求溯源输入模板.xlsx"
-            )
-            if not output_path:
-                return
+    @staticmethod
+    def _file_types():
+        return [("Excel文件", "*.xlsx *.xls *.xlsm *.xltx *.xltm"), ("所有文件", "*.*")]
 
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "用例清单"
-
-            # 表头
-            headers = ["用例ID", "关联需求ID"]
-            header_font = Font(bold=True, color="FFFFFF")
-            header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-
-            for col_idx, header in enumerate(headers, start=1):
-                cell = ws.cell(row=1, column=col_idx, value=header)
-                cell.font = header_font
-                cell.fill = header_fill
-                cell.alignment = Alignment(horizontal="center", vertical="center")
-
-            # 示例数据
-            example_data = [
-                ["SyTC-VA-0001", "SWRD-MCUSecurity-0001"],
-                ["SyTC-VA-0002", "SWRD-MCUSecurity-0002, SWRD-MCUSecurity-0003"],
-                ["SyTC-VA-0003", ""],
-            ]
-
-            for row_idx, row_data in enumerate(example_data, start=2):
-                for col_idx, value in enumerate(row_data, start=1):
-                    ws.cell(row=row_idx, column=col_idx, value=value)
-
-            # 调整列宽
-            ws.column_dimensions['A'].width = 25
-            ws.column_dimensions['B'].width = 40
-
-            # 添加说明Sheet
-            ws_help = wb.create_sheet("填写说明")
-            help_texts = [
-                ["用例需求溯源输入模板 - 填写说明"],
-                [],
-                ["1. 表头说明"],
-                ["   用例ID", "测试用例的唯一标识"],
-                ["   关联需求ID", "该用例关联的需求ID，多个需求用逗号/分号/换行分隔"],
-                [],
-                ["2. 填写规则"],
-                ["   - 用例ID: 必填，建议格式如 SyTC-VA-0001"],
-                ["   - 需求ID: 可选，多个需求用逗号、分号或换行分隔"],
-                ["   - 同一用例可分多行填写，工具会自动聚合"],
-                [],
-                ["3. 分隔符支持"],
-                ["   - 逗号 (,)", "顿号 (、)", "分号 (;)", "换行"],
-                [],
-                ["4. 示例"],
-                ["   用例ID: SyTC-VA-0001"],
-                ["   需求ID: SWRD-MCUSecurity-0001, SWRD-MCUSecurity-0002"],
-            ]
-
-            for row_idx, row_data in enumerate(help_texts, start=1):
-                if len(row_data) == 1:
-                    ws_help.cell(row=row_idx, column=1, value=row_data[0])
-                else:
-                    for col_idx, value in enumerate(row_data, start=1):
-                        ws_help.cell(row=row_idx, column=col_idx, value=value)
-
-            ws_help.column_dimensions['A'].width = 20
-            ws_help.column_dimensions['B'].width = 50
-
-            wb.save(output_path)
-            messagebox.showinfo("完成", f"✅ 模板已保存到:\n{output_path}")
-
-        except Exception as e:
-            messagebox.showerror("错误", f"生成模板失败: {str(e)}")
-
-    def open_manual(self):
-        """弹窗显示简化版使用说明"""
-        manual_window = tk.Toplevel(self.root)
-        manual_window.title("📖 使用说明")
-        manual_window.geometry("550x500")
-        
-        # 先设置完全透明，避免闪烁
-        manual_window.attributes('-alpha', 0.0)
-        manual_window.update_idletasks()
-        
-        # 居中显示
-        width = 550
-        height = 500
-        x = (manual_window.winfo_screenwidth() // 2) - (width // 2)
-        y = (manual_window.winfo_screenheight() // 2) - (height // 2)
-        manual_window.geometry(f"{width}x{height}+{x}+{y}")
-        
-        # 设置完成后再显示为不透明
-        manual_window.attributes('-alpha', 1.0)
-        
-        manual_window.transient(self.root)
-        manual_window.grab_set()
-        
-        # 创建滚动文本框
-        text_frame = ttk.Frame(manual_window, padding="10")
-        text_frame.pack(fill=tk.BOTH, expand=True)
-        
-        text_widget = tk.Text(text_frame, wrap=tk.WORD, font=("Microsoft YaHei", 10), 
-                              padx=10, pady=10, bg="#f8f9fa", relief=tk.FLAT)
-        text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        
-        scrollbar = ttk.Scrollbar(text_frame, command=text_widget.yview)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        text_widget.config(yscrollcommand=scrollbar.set)
-        
-        # 简化的使用说明内容
-        manual_text = """【快速上手】
-
-1. 选择用例文档（Excel）
-   • 点击"浏览"选择Excel文件
-   • 从下拉框选择Sheet页
-   • 设置用例ID列和需求ID列
-
-2. 拼接配置（可选）
-   • 用例ID/需求ID可添加前缀/后缀
-   • 支持固定文本或从Excel列读取
-   • 仅双向溯源表显示拼接后的ID，其他表使用原始ID
-
-3. 需求文档（可选但建议）
-   • 导入独立的需求清单可计算覆盖率
-   • 识别未覆盖的孤儿需求
-   • 拼接来源选"需求文档列"时需先上传需求文档
-
-4. 过滤配置（可选）
-   • 用例ID过滤：只分析指定前缀的用例（匹配原始ID）
-   • 需求ID过滤：只分析指定前缀的需求（匹配原始ID）
-   • 过滤仅影响双向溯源表显示，不影响异常分析
-
-5. 开始分析
-   • 点击"开始溯源分析"
-   • 选择保存位置（取消则不执行分析）
-   • 生成报告
-
-【输出报告】
-
-• 双向溯源表-合并版：用例与需求的双向关联（合并单元格显示）
-• 双向溯源表-逗号版：用例与需求的双向关联（逗号分隔显示）
-• 输入源：原始数据的完整副本（原始ID，不拼接）
-• 异常分析：孤儿用例、孤儿需求、被过滤项（原始ID，不拼接）
-• 需求缺失用例：需求文档有但用例未覆盖（原始ID）
-• 统计汇总：覆盖率等关键指标
-
-【填写规范】
-
-• 多个需求用逗号、分号、顿号、斜杠或换行分隔
-• 同一用例可分多行填写，自动聚合
-• 表头占第1行，数据从第2行开始
-
-【常见问题】
-
-Q: 结果为空表？
-A: 检查列映射是否正确，确认数据从第2行开始
-
-Q: 覆盖率0%？
-A: 确认已导入需求文档且列映射正确
-
-Q: 孤儿用例是什么意思？
-A: 该用例未关联任何需求（需求ID列为空）
-
-Q: 过滤条件匹配不到数据？
-A: 过滤条件匹配的是原始ID（不含前缀/后缀），请用原始ID前缀过滤
-
-Q: 双向溯源表ID和其他表不一致？
-A: 这是设计意图——双向溯源表显示拼接后的ID用于展示，其他表保留原始ID用于核对
-"""
-        
-        text_widget.insert(tk.END, manual_text)
-        text_widget.config(state=tk.DISABLED)
-        
-        # 关闭按钮
-        btn_frame = ttk.Frame(manual_window, padding="10")
-        btn_frame.pack(fill=tk.X)
-        ttk.Button(btn_frame, text="关闭", command=manual_window.destroy, width=10).pack()
-
-    def split_requirement_ids(self, text):
-        if text is None:
-            return []
-        normalized = str(text)
-        # 支持分隔符：顿号、逗号、分号、句号、空格、换行、斜杠
-        normalized = re.sub(r'[，；。/\s\n]+', ',', normalized)
-        parts = re.split(r'[,;/]+', normalized)
-        ids = [p.strip() for p in parts if p.strip()]
-        return ids
-
-    def col_to_index(self, col):
-        return ord(col) - ord('A')
+    @staticmethod
+    def _sheet(workbook, selector):
+        selected = selector.get()
+        return workbook[selected] if selected and selected != "默认" else workbook.active
 
     def start_analysis(self):
         if not self.case_file_path:
             messagebox.showerror("错误", "请选择用例文档")
             return
-
-        # 检查是否需要需求文档
-        sources = [
-            self.concat_widgets["case_prefix_source"].get(),
-            self.concat_widgets["case_suffix_source"].get(),
-            self.concat_widgets["req_prefix_source"].get(),
-            self.concat_widgets["req_suffix_source"].get(),
-        ]
+        sources = [self.concat_widgets[f"{p}_{f}_source"].get() for p in ("case", "req") for f in ("prefix", "suffix")]
         if "需求文档列" in sources and not self.req_wb:
             messagebox.showwarning("提示", "您选择了'需求文档列'作为来源，但未上传需求文档。\n请先上传需求文档，或修改来源为其他选项。")
             return
-
-        case_id_idx = self.col_to_index(self.case_id_col.get())
-        case_req_idx = self.col_to_index(self.case_req_col.get())
-        req_id_idx = self.col_to_index(self.req_id_col.get())
-
+        system_col = self.case_system_req_col.get()
+        software_col = self.case_software_req_col.get()
+        if not system_col and not software_col:
+            messagebox.showwarning("提示", "请至少选择系需ID列或软需ID列。")
+            return
         try:
-            result = self.analyze(case_id_idx, case_req_idx, req_id_idx)
-            if result is None:
-                # 用户取消了保存对话框，不显示完成提示
-                return
-            messagebox.showinfo("完成", "✅ 溯源分析已完成！")
-        except Exception as e:
-            messagebox.showerror("错误", f"分析失败: {str(e)}")
-            import traceback
+            result = self.analyze(
+                col_to_index(self.case_id_col.get()),
+                col_to_index(system_col) if system_col else None,
+                col_to_index(software_col) if software_col else None,
+                col_to_index(self.req_id_col.get()),
+            )
+            if result:
+                messagebox.showinfo("完成", "✅ 溯源分析已完成！")
+        except Exception as exc:
+            messagebox.showerror("错误", f"分析失败: {exc}")
             traceback.print_exc()
 
-    def analyze(self, case_id_idx, case_req_idx, req_id_idx):
-        case_to_reqs = {}  # key=原始用例ID, value=set(原始需求ID)
-        case_to_reqs_raw = {}  # key=原始用例ID, value=set(原始需求ID) — 与case_to_reqs保持一致
-        req_to_cases = {}  # key=原始需求ID, value=set(原始用例ID)
-        case_to_original_reqs = {}  # key=原始用例ID, value=set(原始需求ID)
-
-        # 拼接映射：用于输出双向溯源表时动态拼接显示
-        concat_case_map = {}  # 原始用例ID -> 拼接后显示用例ID
-        concat_req_map = {}   # 原始需求ID -> 拼接后显示需求ID
-
-        # 去重统计输入源数据
-        unique_case_ids = set()      # 所有出现过的不重复原始用例ID
-        all_req_ids_in_case_doc = set()  # 用例文档中所有不重复需求ID（含孤儿需求）
-        unique_orphan_req_ids = set()  # 只有需求ID（无用例ID）的不重复原始需求ID
-
-        case_ws = self.case_wb[self.case_sheet.get()] if self.case_sheet.get() and self.case_sheet.get() != "默认" else self.case_wb.active
-        max_col = max(case_id_idx, case_req_idx) + 1
-
-        # 预加载需求文档数据 - 用需求ID做索引，避免行号错位
+    def analyze(self, case_id_idx, system_req_idx, software_req_idx, req_id_idx):
+        case_to_reqs, case_to_reqs_raw, req_to_cases = {}, {}, {}
+        case_to_original_reqs = {}
+        concat_case_map, concat_req_map = {}, {}
+        unique_case_ids, all_req_ids_in_case_doc, unique_orphan_req_ids = set(), set(), set()
+        typed = {
+            "system": ({}, {}),
+            "software": ({}, {}),
+        }
+        case_ws = self._sheet(self.case_wb, self.case_sheet)
         req_data_cache = {}
+        req_ws = None
         if self.req_wb:
-            req_ws = self.req_wb[self.req_sheet.get()] if self.req_sheet.get() and self.req_sheet.get() != "默认" else self.req_wb.active
-            for idx, row in enumerate(req_ws.iter_rows(min_row=1, values_only=True), start=1):
-                # 用需求ID作为key，而不是行号
-                if len(row) > req_id_idx:
-                    req_id_val = str(row[req_id_idx]).strip() if row[req_id_idx] else ''
-                    if req_id_val and req_id_val != 'None':
-                        req_data_cache[req_id_val] = row
-                # 同时保留行号索引作为fallback
+            req_ws = self._sheet(self.req_wb, self.req_sheet)
+            for idx, row in enumerate(req_ws.iter_rows(min_row=2, values_only=True), start=2):
+                req_id = text_value(row[req_id_idx]) if len(row) > req_id_idx else ""
+                if req_id and req_id != "None":
+                    req_data_cache[req_id] = row
                 req_data_cache[f"__row_{idx}"] = row
 
-        for idx, row in enumerate(case_ws.iter_rows(min_row=1, max_col=max_col, values_only=True), start=1):
-            if len(row) <= max(case_id_idx, case_req_idx):
+        for idx, row in enumerate(case_ws.iter_rows(min_row=2, max_col=26, values_only=True), start=2):
+            case_id = text_value(row[case_id_idx])
+            system_req_ids = split_requirement_ids(row[system_req_idx]) if system_req_idx is not None else []
+            software_req_ids = split_requirement_ids(row[software_req_idx]) if software_req_idx is not None else []
+            req_ids = list(dict.fromkeys(system_req_ids + software_req_ids))
+            if (not case_id or case_id == "None") and not req_ids:
                 continue
+            req_row = req_data_cache.get(req_ids[0]) if req_ids and self.req_wb else None
+            if req_row is None:
+                req_row = req_data_cache.get(f"__row_{idx}")
+            case_prefix = self.get_concat_value("case", "prefix", row, req_row)
+            case_suffix = self.get_concat_value("case", "suffix", row, req_row)
+            valid_case = bool(case_id and case_id != "None")
+            if valid_case:
+                concat_case_map[case_id] = f"{case_prefix}{case_id}{case_suffix}"
+                unique_case_ids.add(case_id)
+                case_to_reqs.setdefault(case_id, set())
+                case_to_reqs_raw.setdefault(case_id, set())
+                case_to_original_reqs.setdefault(case_id, set())
+                for case_map, _ in typed.values():
+                    case_map.setdefault(case_id, set())
 
-            case_id_raw = str(row[case_id_idx]).strip() if row[case_id_idx] else ''
-            req_text = row[case_req_idx]
-            req_ids = self.split_requirement_ids(req_text)
-
-            if (not case_id_raw or case_id_raw == 'None') and not req_ids:
-                continue  # 既无用例ID也无需求ID，跳过
-
-            # 优先按需求ID查找，找不到则按行号fallback
-            req_row_data = None
-            if req_ids and self.req_wb:
-                req_row_data = req_data_cache.get(req_ids[0])  # 用第一个需求ID查找
-            if req_row_data is None:
-                req_row_data = req_data_cache.get(f"__row_{idx}")
-
-            # 动态获取前缀后缀
-            case_prefix = self.get_concat_value("case", "prefix", row, req_row_data)
-            case_suffix = self.get_concat_value("case", "suffix", row, req_row_data)
-
-            case_id_full = None
-            if case_id_raw and case_id_raw != 'None':
-                case_id_full = f"{case_prefix}{case_id_raw}{case_suffix}"
-                concat_case_map[case_id_raw] = case_id_full  # 记录拼接映射
-                unique_case_ids.add(case_id_raw)  # 去重统计原始用例ID
-                if case_id_raw not in case_to_reqs:
-                    case_to_reqs[case_id_raw] = set()
-                    case_to_reqs_raw[case_id_raw] = set()
-                    case_to_original_reqs[case_id_raw] = set()
+            for kind, ids in (("system", system_req_ids), ("software", software_req_ids)):
+                typed_case_map, typed_req_map = typed[kind]
+                for req_id in ids:
+                    if valid_case:
+                        typed_case_map[case_id].add(req_id)
+                        typed_req_map.setdefault(req_id, set()).add(case_id)
+                    else:
+                        typed_req_map.setdefault(req_id, set())
 
             for req_id in req_ids:
-                req_prefix = self.get_concat_value("req", "prefix", row, req_row_data)
-                req_suffix = self.get_concat_value("req", "suffix", row, req_row_data)
-                req_id_full = f"{req_prefix}{req_id}{req_suffix}"
-                concat_req_map[req_id] = req_id_full  # 记录拼接映射
-
-                # 只有需求ID（无用例ID）的行，统计为孤儿需求候选
-                if not case_id_raw:
+                req_prefix = self.get_concat_value("req", "prefix", row, req_row)
+                req_suffix = self.get_concat_value("req", "suffix", row, req_row)
+                concat_req_map[req_id] = f"{req_prefix}{req_id}{req_suffix}"
+                if not valid_case:
                     unique_orphan_req_ids.add(req_id)
-                
-                # 统计用例文档中的所有不重复需求ID
                 all_req_ids_in_case_doc.add(req_id)
+                req_to_cases.setdefault(req_id, set())
+                if valid_case:
+                    req_to_cases[req_id].add(case_id)
+                    case_to_reqs[case_id].add(req_id)
+                    case_to_reqs_raw[case_id].add(req_id)
+                    case_to_original_reqs[case_id].add(req_id)
 
-                if req_id not in req_to_cases:
-                    req_to_cases[req_id] = set()
-                if case_id_raw:
-                    req_to_cases[req_id].add(case_id_raw)
-                    case_to_reqs[case_id_raw].add(req_id)
-                    case_to_reqs_raw[case_id_raw].add(req_id)
-                    case_to_original_reqs[case_id_raw].add(req_id)
-
-        # 需求文档所有需求（使用用户选择的Sheet，而不是默认active）
         all_req_ids_raw = set()
-        if self.req_wb:
-            req_ws = self.req_wb[self.req_sheet.get()] if self.req_sheet.get() and self.req_sheet.get() != "默认" else self.req_wb.active
-            for row in req_ws.iter_rows(min_row=1, max_col=req_id_idx+1, values_only=True):
-                if len(row) <= req_id_idx:
-                    continue
-                req_id = str(row[req_id_idx]).strip() if row[req_id_idx] else ''
-                if req_id and req_id != 'None':
+        if req_ws:
+            for row in req_ws.iter_rows(min_row=2, max_col=req_id_idx + 1, values_only=True):
+                req_id = text_value(row[req_id_idx]) if len(row) > req_id_idx else ""
+                if req_id and req_id != "None":
                     all_req_ids_raw.add(req_id)
-
-        # 计算缺失用例的需求：req_to_cases.keys() 现在已是原始需求ID，直接比较
-        missing_case_reqs = all_req_ids_raw - set(req_to_cases.keys())
-
-        # ===== 应用过滤配置（仅影响双向溯源表显示，不影响异常分析） =====
-        # 清理过滤条件（去除首尾空格和不可见字符）
-        case_filter = self.case_filter_prefix.get().strip()
-        req_filter = self.req_filter_prefix.get().strip()
-        # 额外清理：去除零宽字符、换行符等
-        case_filter = case_filter.replace('\n', '').replace('\r', '').replace('\t', '').replace('\u200b', '')
-        req_filter = req_filter.replace('\n', '').replace('\r', '').replace('\t', '').replace('\u200b', '')
-
-        # 保存过滤前的完整数据用于异常分析
+        missing_case_reqs = all_req_ids_raw - set(req_to_cases)
         case_to_reqs_raw_full = dict(case_to_reqs_raw)
         req_to_cases_full = dict(req_to_cases)
-
-        # 记录被过滤掉的用例（用于异常分析）
-        # 区分两类：用例被过滤（case_filter不匹配）和需求被过滤（req_filter导致所有需求被过滤）
-        case_filtered_out = {}        # key=原始用例ID, value=原始需求ID集合（用例被过滤）
-        case_filtered_original = {}   # 用于显示原始需求ID
-        req_filtered_out = {}         # key=原始用例ID, value=原始需求ID集合（需求被过滤）
-        req_filtered_original = {}    # 用于显示原始需求ID
+        case_filter = self._clean_filter(self.case_filter_prefix.get())
+        req_filter = self._clean_filter(self.req_filter_prefix.get())
+        case_filtered_out, case_filtered_original, req_filtered_out, req_filtered_original = {}, {}, {}, {}
 
         if case_filter:
-            # 过滤用例：只保留符合前缀的用例（仅影响双向溯源表）
-            for case_id, reqs in list(case_to_reqs.items()):
-                if not case_id.startswith(case_filter):
-                    # 用例ID不符合过滤条件，记录为"用例被过滤"
-                    case_filtered_out[case_id] = reqs
-                    case_filtered_original[case_id] = case_to_original_reqs.get(case_id, set())
-            case_to_reqs = {k: v for k, v in case_to_reqs.items() if k.startswith(case_filter)}
-            case_to_reqs_raw = {k: v for k, v in case_to_reqs_raw.items() if k.startswith(case_filter)}
-            # 同时更新req_to_cases中的关联
-            for req_id, cases in list(req_to_cases.items()):
-                filtered_cases = {c for c in cases if c.startswith(case_filter)}
-                if filtered_cases:
-                    req_to_cases[req_id] = filtered_cases
-                else:
-                    del req_to_cases[req_id]
-
+            case_filtered_out = {c: r for c, r in case_to_reqs.items() if not c.startswith(case_filter)}
+            case_filtered_original = {c: case_to_original_reqs.get(c, set()) for c in case_filtered_out}
+            case_to_reqs = {c: r for c, r in case_to_reqs.items() if c.startswith(case_filter)}
+            case_to_reqs_raw = {c: r for c, r in case_to_reqs_raw.items() if c.startswith(case_filter)}
+            req_to_cases = {r: cs for r, cases in req_to_cases.items() if (cs := {c for c in cases if c.startswith(case_filter)})}
         if req_filter:
-            # 过滤需求：只保留符合前缀的需求（仅影响双向溯源表）
             for case_id, reqs in list(case_to_reqs.items()):
-                filtered_reqs_set = {r for r in reqs if r.startswith(req_filter)}
-                if not filtered_reqs_set:
-                    # 所有需求都被过滤，记录为"需求被过滤"
-                    if case_id not in case_filtered_out:
-                        req_filtered_out[case_id] = reqs
-                        req_filtered_original[case_id] = case_to_original_reqs.get(case_id, set())
-                else:
-                    case_to_reqs[case_id] = filtered_reqs_set
+                if not {r for r in reqs if r.startswith(req_filter)} and case_id not in case_filtered_out:
+                    req_filtered_out[case_id] = reqs
+                    req_filtered_original[case_id] = case_to_original_reqs.get(case_id, set())
+            req_to_cases = {r: cs for r, cs in req_to_cases.items() if r.startswith(req_filter)}
+            case_to_reqs = {c: rs for c, reqs in case_to_reqs.items() if (rs := {r for r in reqs if r.startswith(req_filter)})}
+            case_to_reqs_raw = {c: rs for c, reqs in case_to_reqs_raw.items() if (rs := {r for r in reqs if r.startswith(req_filter)})}
 
-            req_to_cases = {k: v for k, v in req_to_cases.items() if k.startswith(req_filter)}
-            # 同时更新case_to_reqs中的关联
-            for case_id, reqs in list(case_to_reqs.items()):
-                filtered_reqs_set = {r for r in reqs if r.startswith(req_filter)}
-                if filtered_reqs_set:
-                    case_to_reqs[case_id] = filtered_reqs_set
-                else:
-                    del case_to_reqs[case_id]
-            # 同步更新case_to_reqs_raw
-            for case_id, reqs in list(case_to_reqs_raw.items()):
-                filtered_reqs_set = {r for r in reqs if r.startswith(req_filter)}
-                if filtered_reqs_set:
-                    case_to_reqs_raw[case_id] = filtered_reqs_set
-                else:
-                    del case_to_reqs_raw[case_id]
+        # 自定义模版沿用同样的原始ID前缀过滤规则。
+        filtered_typed = {}
+        for kind, (typed_case_map, _) in typed.items():
+            filtered_cases = {
+                case_id: {r for r in reqs if not req_filter or r.startswith(req_filter)}
+                for case_id, reqs in typed_case_map.items()
+                if not case_filter or case_id.startswith(case_filter)
+            }
+            filtered_cases = {c: reqs for c, reqs in filtered_cases.items() if reqs}
+            filtered_reqs = {}
+            for case_id, reqs in filtered_cases.items():
+                for req_id in reqs:
+                    filtered_reqs.setdefault(req_id, set()).add(case_id)
+            filtered_typed[kind] = (filtered_cases, filtered_reqs)
 
-        output_path = filedialog.asksaveasfilename(
-            title="保存分析结果",
-            defaultextension=".xlsx",
-            filetypes=[("Excel文件", "*.xlsx")]
-        )
+        output_path = filedialog.asksaveasfilename(title="保存分析结果", defaultextension=".xlsx", filetypes=[("Excel文件", "*.xlsx")])
         if not output_path:
-            return None  # 用户取消
-
-        # 提前计算孤儿用例和需求，避免后面重复计算
-        orphan_cases = [c for c, r in case_to_reqs_raw_full.items() if not r] if case_to_reqs_raw_full else [c for c, r in case_to_reqs_raw.items() if not r]
-        orphan_reqs = [r for r, c in req_to_cases_full.items() if not c] if req_to_cases_full else [r for r, c in req_to_cases.items() if not c]
-
-        # 计算去重后的输入源总数
-        total_input_unique = len(unique_case_ids) + len(unique_orphan_req_ids)
-
-        # ===== 数据完整性校验 =====
-        # 用例数据校验
-        traceability_entries = len([c for c, r in case_to_reqs.items() if r])  # 双向溯源表去重用例数
+            return None
+        source_case_map = case_to_reqs_raw_full or case_to_reqs_raw
+        source_req_map = req_to_cases_full or req_to_cases
+        orphan_cases = [c for c, reqs in source_case_map.items() if not reqs]
+        orphan_reqs = [r for r, cases in source_req_map.items() if not cases]
+        traceability_entries = len([c for c, reqs in case_to_reqs.items() if reqs])
         case_output = traceability_entries + len(orphan_cases) + len(case_filtered_out) + len(req_filtered_out)
-
-        # 需求数据校验
-        req_output_set = set(req_to_cases.keys())  # 双向溯源表中的需求
-        req_output_set.update(orphan_reqs)  # 孤儿需求
-        req_output_set.update(missing_case_reqs)  # 缺失用例的需求
-        req_output = len(req_output_set)
-
+        req_output = len(set(req_to_cases) | set(orphan_reqs) | missing_case_reqs)
         validation_errors = []
         if len(unique_case_ids) != case_output:
-            validation_errors.append(
-                f"用例数据校验失败：输入去重用例({len(unique_case_ids)}) ≠ 输出({case_output})"
-            )
+            validation_errors.append(f"用例数据校验失败：输入去重用例({len(unique_case_ids)}) ≠ 输出({case_output})")
         if len(all_req_ids_raw) != req_output:
-            validation_errors.append(
-                f"需求数据校验失败：输入去重需求({len(all_req_ids_raw)}) ≠ 输出({req_output})"
-            )
-
+            validation_errors.append(f"需求数据校验失败：输入去重需求({len(all_req_ids_raw)}) ≠ 输出({req_output})")
         if validation_errors:
-            error_msg = "数据完整性校验失败！\n\n" + "\n".join(validation_errors) + "\n\n请检查数据或联系开发人员。"
-            messagebox.showerror("数据校验失败", error_msg)
-            # 继续执行导出，但在Excel中记录校验结果
-
-        # 计算异常分析表条目数
+            messagebox.showerror("数据校验失败", "数据完整性校验失败！\n\n" + "\n".join(validation_errors) + "\n\n请检查数据或联系开发人员。")
         anomaly_entries = len(orphan_cases) + len(case_filtered_out) + len(req_filtered_out) + len(orphan_reqs)
-
-        self.export(output_path, case_to_reqs, case_to_reqs_raw, req_to_cases,
-                   all_req_ids_raw, missing_case_reqs, case_to_reqs_raw_full, req_to_cases_full,
-                   case_filtered_out, case_filtered_original, req_filtered_out, req_filtered_original,
-                   validation_errors, total_input_unique, traceability_entries, anomaly_entries,
-                   unique_case_ids, unique_orphan_req_ids, all_req_ids_in_case_doc, concat_case_map, concat_req_map)
-        
+        total_input_unique = len(unique_case_ids) + len(all_req_ids_in_case_doc)
+        anomaly_data = {
+            "orphan_cases": orphan_cases,
+            "orphan_reqs": orphan_reqs,
+            "case_filtered_original": case_filtered_original,
+            "req_filtered_original": req_filtered_original,
+        }
+        template = self.export_template_var.get()
+        if template == "tool":
+            self.export(output_path, case_to_reqs, case_to_reqs_raw, req_to_cases, all_req_ids_raw, missing_case_reqs,
+                        case_to_reqs_raw_full, req_to_cases_full, case_filtered_out, case_filtered_original,
+                        req_filtered_out, req_filtered_original, validation_errors, total_input_unique,
+                        traceability_entries, anomaly_entries, unique_case_ids, unique_orphan_req_ids,
+                        all_req_ids_in_case_doc, concat_case_map, concat_req_map)
+        else:
+            self.export_selected_template(output_path, template, filtered_typed,
+                                          concat_case_map, concat_req_map, anomaly_data)
         return output_path
 
-    def export(self, output_path, case_to_reqs, case_to_reqs_raw, req_to_cases,
-               all_req_ids_raw, missing_case_reqs, case_to_reqs_raw_full=None, req_to_cases_full=None,
-               case_filtered_out=None, case_filtered_original=None, req_filtered_out=None, req_filtered_original=None,
-               validation_errors=None, total_valid_rows=0, traceability_entries=0, anomaly_entries=0,
-               unique_case_ids=None, unique_orphan_req_ids=None, all_req_ids_in_case_doc=None, concat_case_map=None, concat_req_map=None):
-        wb = Workbook()
+    @staticmethod
+    def _clean_filter(value):
+        value = value.strip()
+        for char in ("\n", "\r", "\t", "\u200b"):
+            value = value.replace(char, "")
+        return value
+
+    @staticmethod
+    def _template_path(filename):
+        base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        return base_dir / "templates" / filename
+
+    @staticmethod
+    def _fill_detail_sheet(ws, source_to_targets, concat_source_map, concat_target_map):
+        """填充明细页：来源 ID 纵向合并，目标 ID 每行一个。"""
+        reserved_last_row = ws.max_row
+        for merged_range in list(ws.merged_cells.ranges):
+            if merged_range.min_row >= 3:
+                ws.unmerge_cells(str(merged_range))
+
+        # 清除模版预留区域中的示例值，但保留 Version、表头和原有样式。
+        for row in ws.iter_rows(min_row=3, max_row=reserved_last_row, min_col=1, max_col=2):
+            for cell in row:
+                cell.value = None
+
+        data_alignment = Alignment(horizontal="center", vertical="center")
+        current_row = 3
+        for source_id in sorted(source_to_targets):
+            target_ids = sorted(source_to_targets[source_id])
+            if not target_ids:
+                continue
+            start_row = current_row
+            for target_id in target_ids:
+                # 超过模版预留行时，沿用第 3 行的样式与行高。
+                if current_row > reserved_last_row:
+                    for col in (1, 2):
+                        ws.cell(current_row, col)._style = copy(ws.cell(3, col)._style)
+                    ws.row_dimensions[current_row].height = ws.row_dimensions[3].height
+                source_cell = ws.cell(current_row, 1, concat_source_map.get(source_id, source_id))
+                target_cell = ws.cell(current_row, 2, concat_target_map.get(target_id, target_id))
+                source_cell.alignment = data_alignment
+                target_cell.alignment = data_alignment
+                current_row += 1
+            if current_row - start_row > 1:
+                ws.merge_cells(start_row=start_row, start_column=1,
+                               end_row=current_row - 1, end_column=1)
+
+    @staticmethod
+    def _append_anomaly_sheet(wb, anomaly_data):
+        ws = wb.create_sheet("异常分析（发布需删除此页）")
         header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
         header_font = Font(bold=True, color="FFFFFF", size=11)
-        thin_border = Border(left=Side(style='thin'), right=Side(style='thin'),
-                            top=Side(style='thin'), bottom=Side(style='thin'))
+        thin = Side(style="thin")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for col, value in enumerate(("异常类型", "ID", "说明"), 1):
+            cell = ws.cell(1, col, value)
+            cell.font, cell.fill, cell.border, cell.alignment = header_font, header_fill, border, center
 
-        # === Sheet1: 双向溯源表-合并版 (A/B + D/E) ===
-        ws1 = wb.active
-        ws1.title = "双向溯源表-合并版"
-        center_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
-        left_align = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        orphan_cases = anomaly_data.get("orphan_cases", [])
+        orphan_reqs = anomaly_data.get("orphan_reqs", [])
+        case_filtered_original = anomaly_data.get("case_filtered_original", {})
+        req_filtered_original = anomaly_data.get("req_filtered_original", {})
+        rows = (
+            [("孤儿用例", case_id, "该用例未关联任何需求") for case_id in sorted(orphan_cases)]
+            + [("用例被过滤", case_id,
+                "用例ID不符合过滤条件: " + ", ".join(sorted(case_filtered_original.get(case_id, set()))))
+               for case_id in sorted(case_filtered_original)]
+            + [("需求被过滤", case_id,
+                "关联需求全部不符合过滤条件: " + ", ".join(sorted(req_filtered_original.get(case_id, set()))))
+               for case_id in sorted(req_filtered_original)]
+            + [("孤儿需求", req_id, "该需求在用例文档中被引用，但无实际关联用例")
+               for req_id in sorted(orphan_reqs)]
+        )
+        for row_idx, values in enumerate(rows, 2):
+            for col, value in enumerate(values, 1):
+                ws.cell(row_idx, col, value)
+        ws.column_dimensions["A"].width = 20
+        ws.column_dimensions["B"].width = 35
+        ws.column_dimensions["C"].width = 70
+        ws.freeze_panes = "A2"
 
-        sorted_cases = sorted([c for c, r in case_to_reqs.items() if r])
-        sorted_reqs = sorted([r for r, c in req_to_cases.items() if c])
+    def export_selected_template(self, output_path, template, filtered_typed,
+                                 concat_case_map, concat_req_map, anomaly_data):
+        filenames = {
+            "system": "系需模版.xlsx",
+            "software": "软需模版.xlsx",
+            "system_software": "系需+软需模版.xlsx",
+        }
+        if template not in filenames:
+            raise ValueError(f"未知导出模版：{template}")
+        template_path = self._template_path(filenames[template])
+        if not template_path.exists():
+            raise FileNotFoundError(f"未找到内置模版：{template_path}")
 
-        # A/B列：用例→需求（合并单元格版）
-        ws1['A1'] = '用例ID'
-        ws1['B1'] = '关联需求ID'
-        for cell in [ws1['A1'], ws1['B1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-            cell.alignment = center_align
+        wb = load_workbook(template_path)
+        system_cases, system_reqs = filtered_typed["system"]
+        software_cases, software_reqs = filtered_typed["software"]
+        sheet_configs = (
+            ("SE RD to System Test Spec ", system_reqs, concat_req_map, concat_case_map,
+             "SE RD  to  System Test Spec "),
+            ("System Test Spec to SE RD", system_cases, concat_case_map, concat_req_map,
+             "System Test Spec  to  SE RD"),
+            ("SW RD to Software Spec ", software_reqs, concat_req_map, concat_case_map,
+             "SW RD to Software Spec "),
+            ("Software Test Spec to SW RD", software_cases, concat_case_map, concat_req_map,
+             "Software Test Spec to SW RD"),
+        )
+        summary = wb["Summary"]
+        for sheet_name, mapping, source_map, target_map, summary_label in sheet_configs:
+            if sheet_name not in wb.sheetnames:
+                continue
+            ws = wb[sheet_name]
+            for row in ws.iter_rows(min_row=1, max_row=2, max_col=2):
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        cell.value = cell.value.replace("V1.0#", "")
+            self._fill_detail_sheet(ws, mapping, source_map, target_map)
+            unique_count = len(mapping)
+            for row_idx in range(2, summary.max_row + 1):
+                label = summary.cell(row_idx, 1).value
+                if isinstance(label, str) and label.strip() == summary_label.strip():
+                    summary.cell(row_idx, 2, unique_count)
+                    summary.cell(row_idx, 3).value = None
+                    summary.cell(row_idx, 4).value = None
+                    summary.cell(row_idx, 5, unique_count)
+                    for col in range(2, 6):
+                        summary.cell(row_idx, col).alignment = Alignment(
+                            horizontal="center", vertical="center")
+                    break
 
-        current_row = 2
-        for case_id in sorted_cases:
-            reqs = sorted(case_to_reqs[case_id])
-            # 双向溯源表输出时使用拼接后的ID
-            display_case_id = concat_case_map.get(case_id, case_id) if concat_case_map else case_id
-            start_row = current_row
-            for req_id in reqs:
-                display_req_id = concat_req_map.get(req_id, req_id) if concat_req_map else req_id
-                ws1.cell(row=current_row, column=2, value=display_req_id)
-                ws1.cell(row=current_row, column=2).border = thin_border
-                ws1.cell(row=current_row, column=2).alignment = left_align
-                current_row += 1
-            if len(reqs) > 1:
-                ws1.merge_cells(start_row=start_row, start_column=1, end_row=current_row-1, end_column=1)
-            ws1.cell(row=start_row, column=1, value=display_case_id)
-            ws1.cell(row=start_row, column=1).border = thin_border
-            ws1.cell(row=start_row, column=1).alignment = center_align
-
-        # D/E列：需求→用例（合并单元格版）
-        ws1['D1'] = '需求ID'
-        ws1['E1'] = '关联用例ID'
-        for cell in [ws1['D1'], ws1['E1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-            cell.alignment = center_align
-
-        current_row = 2
-        for req_id in sorted_reqs:
-            cases = sorted(req_to_cases[req_id])
-            # 双向溯源表输出时使用拼接后的ID
-            display_req_id = concat_req_map.get(req_id, req_id) if concat_req_map else req_id
-            start_row = current_row
-            for case_id in cases:
-                display_case_id = concat_case_map.get(case_id, case_id) if concat_case_map else case_id
-                ws1.cell(row=current_row, column=5, value=display_case_id)
-                ws1.cell(row=current_row, column=5).border = thin_border
-                ws1.cell(row=current_row, column=5).alignment = left_align
-                current_row += 1
-            if len(cases) > 1:
-                ws1.merge_cells(start_row=start_row, start_column=4, end_row=current_row-1, end_column=4)
-            ws1.cell(row=start_row, column=4, value=display_req_id)
-            ws1.cell(row=start_row, column=4).border = thin_border
-            ws1.cell(row=start_row, column=4).alignment = center_align
-
-        for col in ['A', 'B', 'D', 'E']:
-            ws1.column_dimensions[col].width = 40
-
-        # 空5行 + 去重统计（放在双向溯源表后面）
-        ws1.cell(row=current_row + 5, column=1, value="去重统计")
-        ws1.cell(row=current_row + 5, column=1).font = Font(bold=True, size=12)
-        ws1.cell(row=current_row + 6, column=1, value="去重用例数")
-        ws1.cell(row=current_row + 6, column=2, value=len(sorted_cases))
-        ws1.cell(row=current_row + 7, column=1, value="去重需求数")
-        ws1.cell(row=current_row + 7, column=2, value=len(sorted_reqs))
-        ws1.cell(row=current_row + 8, column=1, value="总关联数")
-        ws1.cell(row=current_row + 8, column=2, value=traceability_entries)
-
-        # === Sheet2: 双向溯源表-逗号版 (A/B + D/E) ===
-        ws_comma = wb.create_sheet("双向溯源表-逗号版")
-
-        # A/B列：用例→需求（逗号分隔版）
-        ws_comma['A1'] = '用例ID'
-        ws_comma['B1'] = '关联需求ID'
-        for cell in [ws_comma['A1'], ws_comma['B1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-            cell.alignment = center_align
-
-        for idx, case_id in enumerate(sorted_cases, start=2):
-            reqs = sorted(case_to_reqs[case_id])
-            # 双向溯源表输出时使用拼接后的ID
-            display_case_id = concat_case_map.get(case_id, case_id) if concat_case_map else case_id
-            display_reqs = [concat_req_map.get(r, r) for r in reqs] if concat_req_map else reqs
-            ws_comma.cell(row=idx, column=1, value=display_case_id)
-            ws_comma.cell(row=idx, column=2, value=", ".join(display_reqs))
-            for c in [1, 2]:
-                ws_comma.cell(row=idx, column=c).border = thin_border
-                ws_comma.cell(row=idx, column=c).alignment = left_align
-
-        # D/E列：需求→用例（逗号分隔版）
-        ws_comma['D1'] = '需求ID'
-        ws_comma['E1'] = '关联用例ID'
-        for cell in [ws_comma['D1'], ws_comma['E1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-            cell.alignment = center_align
-
-        for idx, req_id in enumerate(sorted_reqs, start=2):
-            cases = sorted(req_to_cases[req_id])
-            # 双向溯源表输出时使用拼接后的ID
-            display_req_id = concat_req_map.get(req_id, req_id) if concat_req_map else req_id
-            display_cases = [concat_case_map.get(c, c) for c in cases] if concat_case_map else cases
-            ws_comma.cell(row=idx, column=4, value=display_req_id)
-            ws_comma.cell(row=idx, column=5, value=", ".join(display_cases))
-            for c in [4, 5]:
-                ws_comma.cell(row=idx, column=c).border = thin_border
-                ws_comma.cell(row=idx, column=c).alignment = left_align
-
-        for col in ['A', 'B', 'D', 'E']:
-            ws_comma.column_dimensions[col].width = 40
-
-        # 空5行 + 去重统计（放在逗号版后面）
-        last_row = len(sorted_cases) + len(sorted_reqs) + 7  # 大致位置
-        ws_comma.cell(row=last_row, column=1, value="去重统计")
-        ws_comma.cell(row=last_row, column=1).font = Font(bold=True, size=12)
-        ws_comma.cell(row=last_row + 1, column=1, value="去重用例数")
-        ws_comma.cell(row=last_row + 1, column=2, value=len(sorted_cases))
-        ws_comma.cell(row=last_row + 2, column=1, value="去重需求数")
-        ws_comma.cell(row=last_row + 2, column=2, value=len(sorted_reqs))
-        ws_comma.cell(row=last_row + 3, column=1, value="总关联数")
-        ws_comma.cell(row=last_row + 3, column=2, value=traceability_entries)
-
-        # 输入源
-        ws2 = wb.create_sheet("输入源")
-        ws2['A1'] = '用例ID'
-        ws2['B1'] = '需求ID'
-        for cell in [ws2['A1'], ws2['B1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-
-        case_ws = self.case_wb[self.case_sheet.get()] if self.case_sheet.get() and self.case_sheet.get() != "默认" else self.case_wb.active
-        max_col = max(self.col_to_index(self.case_id_col.get()),
-                     self.col_to_index(self.case_req_col.get())) + 1
-        for idx, row in enumerate(case_ws.iter_rows(min_row=1, max_col=max_col, values_only=True), start=1):
-            case_col = self.col_to_index(self.case_id_col.get())
-            req_col = self.col_to_index(self.case_req_col.get())
-
-            # 处理用例ID，避免None显示为'None'字符串
-            if len(row) > case_col and row[case_col] is not None:
-                case_val = str(row[case_col]).strip()
-                if case_val == 'None':
-                    case_val = ''
-            else:
-                case_val = ''
-
-            # 处理需求ID，避免None显示为'None'字符串
-            if len(row) > req_col and row[req_col] is not None:
-                req_val = str(row[req_col]).strip()
-                if req_val == 'None':
-                    req_val = ''
-            else:
-                req_val = ''
-
-            ws2.cell(row=idx, column=1, value=case_val)
-            ws2.cell(row=idx, column=2, value=req_val)
-            ws2.cell(row=idx, column=1).border = thin_border
-            ws2.cell(row=idx, column=2).border = thin_border
-
-        ws2.column_dimensions['A'].width = 35
-        ws2.column_dimensions['B'].width = 35
-
-        # 异常分析 - 使用完整数据（不受过滤影响）
-        ws3 = wb.create_sheet("异常分析")
-        ws3['A1'] = '异常类型'
-        ws3['B1'] = 'ID'
-        ws3['C1'] = '说明'
-        for cell in [ws3['A1'], ws3['B1'], ws3['C1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-
-        row_idx = 2
-
-        # 使用完整数据检测异常，不受过滤影响
-        orphan_cases = [c for c, r in case_to_reqs_raw_full.items() if not r] if case_to_reqs_raw_full else [c for c, r in case_to_reqs_raw.items() if not r]
-        orphan_reqs = [r for r, c in req_to_cases_full.items() if not c] if req_to_cases_full else [r for r, c in req_to_cases.items() if not c]
-
-        # 1. 孤儿用例
-        for case_id in orphan_cases:
-            ws3.cell(row=row_idx, column=1, value="孤儿用例")
-            ws3.cell(row=row_idx, column=2, value=case_id)
-            ws3.cell(row=row_idx, column=3, value="该用例未关联任何需求")
-            for c in [1, 2, 3]:
-                ws3.cell(row=row_idx, column=c).border = thin_border
-            row_idx += 1
-
-        # 2. 用例被过滤（由case_filter导致，用例ID不符合过滤前缀）
-        # 所有异常原因都独立显示，不互斥
-        if case_filtered_out:
-            for case_id, reqs in case_filtered_out.items():
-                display_reqs = case_filtered_original.get(case_id, reqs) if case_filtered_original else reqs
-                ws3.cell(row=row_idx, column=1, value="用例被过滤")
-                ws3.cell(row=row_idx, column=2, value=case_id)
-                ws3.cell(row=row_idx, column=3, value=f"用例ID不符合过滤条件: {', '.join(display_reqs)}")
-                for c in [1, 2, 3]:
-                    ws3.cell(row=row_idx, column=c).border = thin_border
-                row_idx += 1
-
-        # 3. 需求被过滤（由req_filter导致，所有需求不符合过滤前缀）
-        # 所有异常原因都独立显示，不互斥
-        if req_filtered_out:
-            for case_id, reqs in req_filtered_out.items():
-                display_reqs = req_filtered_original.get(case_id, reqs) if req_filtered_original else reqs
-                ws3.cell(row=row_idx, column=1, value="需求被过滤")
-                ws3.cell(row=row_idx, column=2, value=case_id)
-                ws3.cell(row=row_idx, column=3, value=f"关联需求全部不符合过滤条件: {', '.join(display_reqs)}")
-                for c in [1, 2, 3]:
-                    ws3.cell(row=row_idx, column=c).border = thin_border
-                row_idx += 1
-
-        # 孤儿需求
-        for req_id in orphan_reqs:
-            ws3.cell(row=row_idx, column=1, value="孤儿需求")
-            ws3.cell(row=row_idx, column=2, value=req_id)
-            ws3.cell(row=row_idx, column=3, value="该需求在用例文档中被引用，但无实际关联用例")
-            for c in [1, 2, 3]:
-                ws3.cell(row=row_idx, column=c).border = thin_border
-            row_idx += 1
-
-        ws3.column_dimensions['A'].width = 20
-        ws3.column_dimensions['B'].width = 40
-        ws3.column_dimensions['C'].width = 40
-
-        # 需求缺失用例
-        ws4 = wb.create_sheet("需求缺失用例")
-        ws4['A1'] = '需求ID'
-        ws4['B1'] = '状态'
-        ws4['C1'] = '说明'
-        for cell in [ws4['A1'], ws4['B1'], ws4['C1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-
-        row_idx = 2
-        for req_id in sorted(missing_case_reqs):
-            ws4.cell(row=row_idx, column=1, value=req_id)
-            ws4.cell(row=row_idx, column=2, value="未覆盖")
-            ws4.cell(row=row_idx, column=3, value="该需求在需求文档中存在，但未在测试用例中体现")
-            for c in [1, 2, 3]:
-                ws4.cell(row=row_idx, column=c).border = thin_border
-            row_idx += 1
-
-        ws4.column_dimensions['A'].width = 40
-        ws4.column_dimensions['B'].width = 15
-        ws4.column_dimensions['C'].width = 50
-
-        # 统计汇总
-        ws5 = wb.create_sheet("统计汇总")
-        ws5['A1'] = '统计项'
-        ws5['B1'] = '数量'
-        ws5['C1'] = '说明'
-        for cell in [ws5['A1'], ws5['B1'], ws5['C1']]:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-
-        # 使用完整数据统计
-        total_cases = len(case_to_reqs_raw_full) if case_to_reqs_raw_full else len(case_to_reqs_raw)
-        linked_cases = len([c for c, r in (case_to_reqs_raw_full.items() if case_to_reqs_raw_full else case_to_reqs_raw.items()) if r])
-        orphan_case_count = len(orphan_cases)
-        filtered_case_count = len(case_filtered_out) if case_filtered_out else 0
-        filtered_req_count = len(req_filtered_out) if req_filtered_out else 0
-        total_reqs = len(req_to_cases_full) if req_to_cases_full else len(req_to_cases)
-        linked_reqs = len([r for r, c in (req_to_cases_full.items() if req_to_cases_full else req_to_cases.items()) if c])
-        orphan_req_count = len(orphan_reqs)
-        coverage = (linked_reqs / len(all_req_ids_raw) * 100) if all_req_ids_raw else 0
-
-        stats = [
-            ('输入源去重用例数', len(unique_case_ids) if unique_case_ids else 0, '用例文档中不重复的用例ID总数'),
-            ('输入源去重需求数', len(unique_orphan_req_ids) if unique_orphan_req_ids else 0, '用例文档中不重复的需求ID总数（含孤儿需求）'),
-            ('输入源去重总数', total_valid_rows, '用例文档中不重复用例ID + 不重复孤儿需求ID总数'),
-            ('', '', ''),
-            ('双向溯源表去重用例数', traceability_entries, '过滤后双向溯源表中的用例数量（去重）'),
-            ('双向溯源表去重需求数', len([r for r, c in req_to_cases.items() if c]), '过滤后双向溯源表中的需求数量（去重）'),
-            ('异常分析表条目数', anomaly_entries, '异常分析表中所有异常条目总数'),
-            ('输出数据总计', traceability_entries + anomaly_entries, '双向溯源表 + 异常分析表'),
-            ('', '', ''),
-            ('总用例数', total_cases, '用例文档中用例ID非空的总数'),
-            ('双向关联用例数', linked_cases, '有关联需求的用例数'),
-            ('孤儿用例数', orphan_case_count, '未关联任何需求的用例数'),
-            ('用例被过滤数', filtered_case_count, '用例ID不符合过滤条件的用例数'),
-            ('需求被过滤用例数', filtered_req_count, '关联需求全部被过滤的用例数'),
-            ('', '', ''),
-            ('用例中引用需求数', total_reqs, '用例文档中引用的需求ID总数'),
-            ('双向关联需求数', linked_reqs, '有关联用例的需求数'),
-            ('孤儿需求数', orphan_req_count, '有用例ID为空但引用的需求数'),
-            ('', '', ''),
-            ('需求文档总需求数', len(all_req_ids_raw), '需求文档中的需求总数'),
-            ('需求缺失用例数', len(missing_case_reqs), '需求文档中有但用例未覆盖的需求数'),
-            ('需求覆盖率', f'{coverage:.1f}%', '已覆盖需求数/需求文档总需求数'),
-        ]
-
-        row_idx = 2
-        for item, count, desc in stats:
-            ws5.cell(row=row_idx, column=1, value=item)
-            ws5.cell(row=row_idx, column=2, value=count)
-            ws5.cell(row=row_idx, column=3, value=desc)
-            for c in [1, 2, 3]:
-                ws5.cell(row=row_idx, column=c).border = thin_border
-            row_idx += 1
-
-        ws5.column_dimensions['A'].width = 25
-        ws5.column_dimensions['B'].width = 15
-        ws5.column_dimensions['C'].width = 50
-
-        # 数据校验结果显示在统计汇总最后一行
-        # 用例数据校验：输入去重用例 = 双向溯源表 + 孤儿用例 + 用例被过滤 + 需求被过滤
-        # 用例校验：只计算用例相关项（双向溯源 + 孤儿用例 + 用例被过滤 + 需求被过滤）
-        case_output_count = traceability_entries + len(orphan_cases) + len(case_filtered_out) + len(req_filtered_out)
-        case_integrity_pass = (len(unique_case_ids) if unique_case_ids else 0) == case_output_count
-
-        # 需求数据校验：用例文档去重需求 = 双向溯源需求 + 孤儿需求 + 缺失需求
-        req_output_count = len([r for r, c in req_to_cases.items() if c]) + (len(orphan_reqs) if orphan_reqs else 0) + len(missing_case_reqs)
-        req_integrity_pass = (len(all_req_ids_in_case_doc) if all_req_ids_in_case_doc else 0) == req_output_count
-
-        data_integrity_pass = case_integrity_pass and req_integrity_pass
-
-        # 空行分隔
-        row_idx += 1
-
-        # 数据校验结果行
-        ws5.cell(row=row_idx, column=1, value='数据完整性校验')
-        ws5.cell(row=row_idx, column=2, value='通过' if data_integrity_pass else '失败')
-        ws5.cell(row=row_idx, column=3, value=f'用例校验: {len(unique_case_ids) if unique_case_ids else 0}=={case_output_count} 需求校验: {len(all_req_ids_in_case_doc) if all_req_ids_in_case_doc else 0}=={req_output_count}')
-
-        # 根据状态设置颜色
-        status_cell = ws5.cell(row=row_idx, column=2)
-        if data_integrity_pass:
-            status_cell.fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")  # 绿色
-            status_cell.font = Font(bold=True, color="006100")
-        else:
-            status_cell.fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")  # 红色
-            status_cell.font = Font(bold=True, color="9C0006")
-
-        for c in [1, 2, 3]:
-            ws5.cell(row=row_idx, column=c).border = thin_border
-
-        # 如果有校验错误，添加详细说明
-        if validation_errors:
-            for error in validation_errors:
-                row_idx += 1
-                ws5.cell(row=row_idx, column=1, value='校验错误')
-                ws5.cell(row=row_idx, column=2, value='失败')
-                ws5.cell(row=row_idx, column=3, value=error)
-                error_cell = ws5.cell(row=row_idx, column=2)
-                error_cell.fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-                error_cell.font = Font(bold=True, color="9C0006")
-                for c in [1, 2, 3]:
-                    ws5.cell(row=row_idx, column=c).border = thin_border
-
+        self._append_anomaly_sheet(wb, anomaly_data)
         try:
             wb.save(output_path)
             print(f"溯源分析完成，结果已保存至：{output_path}")
         except PermissionError:
             messagebox.showerror("错误", f"无法保存文件，文件可能被占用：{output_path}")
-            raise
-        except Exception as e:
-            messagebox.showerror("错误", f"保存文件失败：{str(e)}")
-            raise
+        except Exception as exc:
+            messagebox.showerror("错误", f"保存文件失败：{exc}")
+
+    def export(self, output_path, case_to_reqs, case_to_reqs_raw, req_to_cases, all_req_ids_raw,
+               missing_case_reqs, case_to_reqs_raw_full, req_to_cases_full, case_filtered_out,
+               case_filtered_original, req_filtered_out, req_filtered_original, validation_errors,
+               total_valid_rows, traceability_entries, anomaly_entries, unique_case_ids,
+               unique_orphan_req_ids, all_req_ids_in_case_doc, concat_case_map, concat_req_map):
+        wb = Workbook()
+        header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+        header_font = Font(bold=True, color="FFFFFF", size=11)
+        thin = Side(style="thin")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        def header(ws, row, columns):
+            for col, value in enumerate(columns, 1):
+                cell = ws.cell(row, col, value)
+                cell.font, cell.fill, cell.border, cell.alignment = header_font, header_fill, border, center
+
+        ws = wb.active
+        ws.title = "双向溯源表-合并版"
+        header(ws, 1, ["用例ID", "关联需求ID", "", "需求ID", "关联用例ID"])
+        sorted_cases = sorted(c for c, reqs in case_to_reqs.items() if reqs)
+        sorted_reqs = sorted(r for r, cases in req_to_cases.items() if cases)
+        current = 2
+        for case_id in sorted_cases:
+            reqs = sorted(case_to_reqs[case_id])
+            start = current
+            for req_id in reqs:
+                ws.cell(current, 1, concat_case_map.get(case_id, case_id))
+                ws.cell(current, 2, concat_req_map.get(req_id, req_id))
+                current += 1
+            if current - start > 1:
+                ws.merge_cells(start_row=start, start_column=1, end_row=current - 1, end_column=1)
+        req_row = 2
+        for req_id in sorted_reqs:
+            cases = sorted(req_to_cases[req_id])
+            start = req_row
+            for case_id in cases:
+                ws.cell(req_row, 4, concat_req_map.get(req_id, req_id))
+                ws.cell(req_row, 5, concat_case_map.get(case_id, case_id))
+                req_row += 1
+            if req_row - start > 1:
+                ws.merge_cells(start_row=start, start_column=4, end_row=req_row - 1, end_column=4)
+        for row in ws.iter_rows(min_row=1, max_row=max(current, req_row) - 1, max_col=5):
+            for cell in row:
+                cell.border = border
+                if cell.row > 1:
+                    cell.alignment = left if cell.column in (2, 5) else center
+        stats_col = 7
+        ws.cell(1, stats_col, "去重统计").font = Font(bold=True, size=11)
+        for i, (name, value) in enumerate((("去重用例数", len(sorted_cases)), ("去重需求数", len(sorted_reqs)), ("总关联数", sum(len(case_to_reqs[c]) for c in sorted_cases))), 2):
+            ws.cell(i, stats_col, name)
+            ws.cell(i, stats_col + 1, value)
+        for col in "ABDE":
+            ws.column_dimensions[col].width = 30
+
+        ws = wb.create_sheet("双向溯源表-逗号版")
+        header(ws, 1, ["用例ID", "关联需求ID", "", "需求ID", "关联用例ID"])
+        for idx, case_id in enumerate(sorted_cases, 2):
+            ws.cell(idx, 1, concat_case_map.get(case_id, case_id))
+            ws.cell(idx, 2, ", ".join(concat_req_map.get(r, r) for r in sorted(case_to_reqs[case_id])))
+        for idx, req_id in enumerate(sorted_reqs, 2):
+            ws.cell(idx, 4, concat_req_map.get(req_id, req_id))
+            ws.cell(idx, 5, ", ".join(concat_case_map.get(c, c) for c in sorted(req_to_cases[req_id])))
+        for col in "ABDE":
+            ws.column_dimensions[col].width = 45
+
+        ws = wb.create_sheet("输入源")
+        header(ws, 1, ["用例ID", "系需ID", "软需ID"])
+        case_ws = self._sheet(self.case_wb, self.case_sheet)
+        case_col = col_to_index(self.case_id_col.get())
+        system_col = self.case_system_req_col.get()
+        software_col = self.case_software_req_col.get()
+        system_req_col = col_to_index(system_col) if system_col else None
+        software_req_col = col_to_index(software_col) if software_col else None
+        output_row = 2
+        for row in case_ws.iter_rows(min_row=2, max_col=26, values_only=True):
+            case_val = text_value(row[case_col])
+            system_val = text_value(row[system_req_col]) if system_req_col is not None else ""
+            software_val = text_value(row[software_req_col]) if software_req_col is not None else ""
+            if any(value and value != "None" for value in (case_val, system_val, software_val)):
+                ws.cell(output_row, 1, case_val)
+                ws.cell(output_row, 2, system_val)
+                ws.cell(output_row, 3, software_val)
+                output_row += 1
+        for col in "ABC":
+            ws.column_dimensions[col].width = 35
+
+        source_case_map = case_to_reqs_raw_full or case_to_reqs_raw
+        source_req_map = req_to_cases_full or req_to_cases
+        orphan_cases = [c for c, reqs in source_case_map.items() if not reqs]
+        orphan_reqs = [r for r, cases in source_req_map.items() if not cases]
+        ws = wb.create_sheet("异常分析")
+        header(ws, 1, ["异常类型", "ID", "说明"])
+        rows = ([("孤儿用例", c, "该用例未关联任何需求") for c in sorted(orphan_cases)] +
+                [("用例被过滤", c, "用例ID不符合过滤条件: " + ", ".join(sorted(case_filtered_original.get(c, set())))) for c in sorted(case_filtered_out)] +
+                [("需求被过滤", c, "关联需求全部不符合过滤条件: " + ", ".join(sorted(req_filtered_original.get(c, set())))) for c in sorted(req_filtered_out)] +
+                [("孤儿需求", r, "该需求在用例文档中被引用，但无实际关联用例") for r in sorted(orphan_reqs)])
+        for idx, values in enumerate(rows, 2):
+            for col, value in enumerate(values, 1):
+                ws.cell(idx, col, value)
+        for col in "ABC":
+            ws.column_dimensions[col].width = 35
+
+        ws = wb.create_sheet("需求缺失用例")
+        header(ws, 1, ["需求ID", "状态", "说明"])
+        for idx, req_id in enumerate(sorted(missing_case_reqs), 2):
+            ws.cell(idx, 1, req_id)
+            ws.cell(idx, 2, "未覆盖")
+            ws.cell(idx, 3, "该需求在需求文档中存在，但未在测试用例中体现")
+        for col in "ABC":
+            ws.column_dimensions[col].width = 40
+
+        total_cases = len(unique_case_ids)
+        linked_cases = sum(bool(reqs) for reqs in case_to_reqs_raw_full.values())
+        total_reqs = len(all_req_ids_in_case_doc)
+        linked_reqs = sum(bool(cases) for cases in req_to_cases_full.values())
+        coverage = linked_reqs / len(all_req_ids_raw) * 100 if all_req_ids_raw else 0
+        case_integrity = not any("用例数据" in e for e in validation_errors)
+        req_integrity = not any("需求数据" in e for e in validation_errors)
+        stats = [
+            ("输入源去重用例数", total_cases, "用例文档中不重复的用例ID总数"),
+            ("输入源去重需求数", total_reqs, "用例文档中不重复的需求ID总数（含孤儿需求）"),
+            ("输入源去重总数", total_valid_rows, "用例文档中不重复用例ID + 不重复需求ID总数"),
+            ("", "", ""),
+            ("双向溯源表去重用例数", traceability_entries, "过滤后双向溯源表中的用例数量（去重）"),
+            ("双向溯源表去重需求数", len(sorted_reqs), "过滤后双向溯源表中的需求数量（去重）"),
+            ("异常分析表条目数", anomaly_entries, "异常分析表中所有异常条目总数"),
+            ("输出数据总计", traceability_entries + anomaly_entries, "双向溯源表 + 异常分析表"),
+            ("", "", ""),
+            ("总用例数", total_cases, "用例文档中用例ID非空的总数"),
+            ("双向关联用例数", linked_cases, "有关联需求的用例数"),
+            ("孤儿用例数", len(orphan_cases), "未关联任何需求的用例数"),
+            ("用例被过滤数", len(case_filtered_out), "用例ID不符合过滤条件的用例数"),
+            ("需求被过滤用例数", len(req_filtered_out), "关联需求全部被过滤的用例数"),
+            ("", "", ""),
+            ("用例中引用需求数", total_reqs, "用例文档中引用的需求ID总数"),
+            ("双向关联需求数", linked_reqs, "有关联用例的需求数"),
+            ("孤儿需求数", len(orphan_reqs), "有用例ID为空但引用的需求数"),
+            ("", "", ""),
+            ("需求文档总需求数", len(all_req_ids_raw), "需求文档中的需求总数"),
+            ("需求缺失用例数", len(missing_case_reqs), "需求文档中有但用例未覆盖的需求数"),
+            ("需求覆盖率", f"{coverage:.1f}%", "已覆盖需求数/需求文档总需求数"),
+        ]
+        ws = wb.create_sheet("统计汇总")
+        header(ws, 1, ["统计项", "数量", "说明"])
+        for idx, values in enumerate(stats, 2):
+            for col, value in enumerate(values, 1):
+                ws.cell(idx, col, value)
+        row = len(stats) + 3
+        ws.cell(row, 1, "数据完整性校验")
+        ws.cell(row, 2, "通过" if not validation_errors else "失败")
+        ws.cell(row, 3, f"用例校验: {'通过' if case_integrity else '失败'}  需求校验: {'通过' if req_integrity else '失败'}")
+        for idx, error in enumerate(validation_errors, row + 1):
+            ws.cell(idx, 1, "校验错误")
+            ws.cell(idx, 3, error)
+        for col in "ABC":
+            ws.column_dimensions[col].width = 45
+        try:
+            wb.save(output_path)
+            print(f"溯源分析完成，结果已保存至：{output_path}")
+        except PermissionError:
+            messagebox.showerror("错误", f"无法保存文件，文件可能被占用：{output_path}")
+        except Exception as exc:
+            messagebox.showerror("错误", f"保存文件失败：{exc}")
+
+    def open_manual(self):
+        window = tk.Toplevel(self.root)
+        window.title("📖 使用说明")
+        window.geometry("700x520")
+        text = tk.Text(window, wrap=tk.WORD, font=("Microsoft YaHei", 10), padx=10, pady=10)
+        text.pack(fill=tk.BOTH, expand=True)
+        text.insert(tk.END, """【快速上手】
+1. 选择用例文档，支持 .xlsx、.xls、.xlsm、.xltx、.xltm。
+2. 设置 Sheet、用例ID列，并至少选择系需ID列或软需ID列；数据从第2行开始。
+3. 可选：导入需求文档，用于计算需求覆盖率和缺失用例。
+4. 选择工具、系需、软需或系需+软需导出模版。
+5. 可选：设置前后缀与过滤条件。过滤匹配原始ID，拼接仅用于溯源表展示。
+6. 点击开始分析并选择输出位置。
+
+【分隔符】多个需求支持逗号、分号、顿号、斜杠、空白和换行。
+【读取范围】用例文档固定读取 A～Z 列，拼接内容可来自后续列。
+【工具模版输出】合并版、逗号版、输入源、异常分析、需求缺失用例、统计汇总。
+【自定义模版输出】保留原工作表，填充双向明细及 Summary，并追加“异常分析（发布需删除此页）”。
+【发布前检查】正式发布系需、软需或系需+软需文档前，请删除“异常分析（发布需删除此页）”工作表。
+""")
+        text.config(state=tk.DISABLED)
+        ttk.Button(window, text="关闭", command=window.destroy).pack(pady=8)
 
 
 def main():
     root = tk.Tk()
-    app = TraceabilityTool(root)
+    TraceabilityTool(root)
     root.mainloop()
 
 
